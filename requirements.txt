@@ -1,0 +1,63 @@
+# =============================================================================
+# ClaudeRocks - Requirements
+# =============================================================================
+#
+# DECISION: Package Selection Philosophy
+# We chose minimal, well-maintained packages that each serve a single purpose.
+#
+# ALTERNATIVES CONSIDERED:
+# - Django: Full-featured but heavyweight; includes ORM, admin, auth out of box.
+#   Rejected because FastAPI offers better async support, auto-generated API docs,
+#   and a lighter footprint that's easier to learn.
+# - Flask: Lightweight and flexible, but lacks built-in async support and
+#   automatic request validation. FastAPI's Pydantic integration is superior
+#   for API development.
+# =============================================================================
+
+# --- Web Framework ---
+# FastAPI: Modern async Python web framework with automatic OpenAPI docs
+# Why: Type hints → automatic validation, async support, excellent docs
+fastapi==0.115.12
+uvicorn[standard]==0.34.2       # ASGI server to run FastAPI
+
+# --- Database ---
+# SQLAlchemy: Python SQL toolkit and ORM
+# Why: Most mature Python ORM, supports SQLite → PostgreSQL migration path
+# ALTERNATIVE: Tortoise ORM (async-native) - rejected for smaller ecosystem
+sqlalchemy==2.0.40
+aiosqlite==0.21.0               # Async SQLite driver
+
+# --- Authentication ---
+# DECISION: JWT (JSON Web Tokens) for stateless authentication
+# ALTERNATIVES CONSIDERED:
+# - Session-based auth: Simpler but requires server-side session storage,
+#   harder to scale horizontally. Good for monoliths.
+# - OAuth2 with external provider: More secure for production but adds
+#   complexity and external dependency. Would use in production.
+# We chose JWT because it's stateless, widely understood, and educational.
+python-jose[cryptography]==3.5.0  # JWT encoding/decoding
+bcrypt>=4.0.0                     # Password hashing (used directly, not via passlib)
+
+# --- Frontend Templating ---
+# Jinja2: Template engine (used by FastAPI for server-side rendering)
+# ALTERNATIVE: React/Vue SPA - rejected because no Node.js available,
+# and server-side rendering is simpler to learn and deploy
+jinja2==3.1.6
+python-multipart==0.0.20         # Form data parsing for login forms
+
+# --- Text Similarity (Big Rocks Matching) ---
+# scikit-learn: Machine learning library for TF-IDF vectorization
+# DECISION: TF-IDF + Cosine Similarity for matching Big Rocks
+# ALTERNATIVES CONSIDERED:
+# - Claude API for semantic matching: More accurate but costs money,
+#   requires API key, adds external dependency
+# - Simple keyword overlap (Jaccard similarity): Too basic, misses
+#   synonyms and related concepts
+# - Sentence transformers / embeddings: More accurate than TF-IDF but
+#   requires large model downloads (400MB+)
+# TF-IDF is the sweet spot: no external dependencies, no cost, good accuracy
+scikit-learn==1.6.1
+
+# --- Testing ---
+pytest==8.3.5
+httpx==0.28.1                    # Async HTTP client for testing FastAPI

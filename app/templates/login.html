@@ -1,0 +1,59 @@
+<!--
+=============================================================================
+Login Page
+=============================================================================
+DECISION: Simple Email/Password Login
+A form-based login using email and password. The form POSTs to the API
+endpoint which validates credentials and sets a JWT cookie.
+
+ALTERNATIVE: OAuth2 Social Login (Google, Microsoft)
+Better UX (one click) and security (no password to store). Would be the
+right choice for production enterprise apps where everyone has Google
+Workspace or Microsoft 365. Adds external dependency and complexity.
+=============================================================================
+-->
+{% extends "base.html" %}
+
+{% block title %}Login — ClaudeRocks{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center mt-5">
+    <div class="col-md-5">
+        <div class="card shadow">
+            <div class="card-body p-4">
+                <div class="text-center mb-4">
+                    <h2><i class="bi bi-gem text-primary"></i> ClaudeRocks</h2>
+                    <p class="text-muted">Focus on your 3 Big Rocks today</p>
+                </div>
+
+                {% if error %}
+                <div class="alert alert-danger alert-dismissible fade show" role="alert">
+                    {{ error }}
+                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                </div>
+                {% endif %}
+
+                <form method="POST" action="/api/auth/login">
+                    <div class="mb-3">
+                        <label for="email" class="form-label">Email</label>
+                        <input type="email" class="form-control" id="email" name="email"
+                               required autofocus placeholder="you@company.com">
+                    </div>
+                    <div class="mb-3">
+                        <label for="password" class="form-label">Password</label>
+                        <input type="password" class="form-control" id="password" name="password"
+                               required placeholder="Your password">
+                    </div>
+                    <button type="submit" class="btn btn-primary w-100 mb-3">
+                        <i class="bi bi-box-arrow-in-right"></i> Sign In
+                    </button>
+                </form>
+                <div class="text-center">
+                    <span class="text-muted">Don't have an account?</span>
+                    <a href="/register">Register here</a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

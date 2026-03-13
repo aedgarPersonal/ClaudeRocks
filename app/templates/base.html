@@ -1,0 +1,166 @@
+<!--
+=============================================================================
+Base Template — Shared Layout for All Pages
+=============================================================================
+
+DECISION: Server-Side Rendering with Jinja2 Templates
+We use Jinja2 templates (server-side rendering) rather than a JavaScript
+SPA framework (React, Vue, etc.).
+
+ALTERNATIVES CONSIDERED:
+- React SPA: Rich interactivity, component reuse, but requires Node.js
+  build toolchain, increases complexity, and adds a ~40KB+ JS bundle.
+- Vue.js via CDN: Good middle ground — can be added incrementally without
+  a build step. Could enhance this app later.
+- HTMX: Modern approach to dynamic HTML. Sends HTML fragments from the
+  server instead of JSON. Very compatible with our architecture. Worth
+  considering for v2.
+
+Server-side rendering with Jinja2 was chosen because:
+1. No build step required (no Node.js needed)
+2. Simple mental model (request → template → HTML)
+3. Works without JavaScript (progressive enhancement)
+4. SEO-friendly (all content in initial HTML)
+5. Perfect for learning web development fundamentals
+
+DECISION: Bootstrap 5 via CDN
+We use Bootstrap for styling rather than custom CSS or another framework.
+
+ALTERNATIVES:
+- Tailwind CSS: Utility-first, very popular. Requires build step (purging
+  unused classes) for production, but can be used via CDN for prototyping.
+- Custom CSS: Full control but takes much longer to build a professional UI.
+- Material UI / Chakra: React-specific component libraries. Not applicable
+  for server-side rendering.
+- Bulma: Similar to Bootstrap but lighter. Less ecosystem/documentation.
+
+Bootstrap via CDN means zero build configuration — just a link tag.
+=============================================================================
+-->
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}ClaudeRocks{% endblock %}</title>
+
+    <!-- Bootstrap 5 CSS (CDN) — No build step required -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+          rel="stylesheet"
+          integrity="sha384-QWTKZyjpPEjISv5WaRU9OFeRpok6YcnS/p7p6Q2BQHZ2szKd+4fpGk5Aa8R7pGK"
+          crossorigin="anonymous">
+
+    <!-- Bootstrap Icons -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css"
+          rel="stylesheet">
+
+    <!-- Custom CSS -->
+    <link href="/static/css/style.css" rel="stylesheet">
+
+    {% block extra_head %}{% endblock %}
+</head>
+<body>
+    {#
+    DECISION: Template Inheritance
+    Jinja2's template inheritance lets child templates override specific
+    "blocks" while keeping the shared layout (nav, footer, scripts).
+
+    The pattern is:
+    1. base.html defines blocks with block tags
+    2. Child templates extend base with extends tag
+    3. Child templates fill blocks to override content
+
+    This is the "Template Method" design pattern applied to HTML.
+    ALTERNATIVE: Jinja2 includes are simpler but don't support the
+    block override pattern that template inheritance provides.
+
+    NOTE: We use Jinja2 comment syntax here (not HTML comments) because
+    Jinja2 parses its own tags even inside HTML comments.
+    #}
+
+    <!-- Navigation Bar -->
+    {% if user %}
+    <nav class="navbar navbar-expand-lg navbar-dark bg-primary">
+        <div class="container">
+            <a class="navbar-brand fw-bold" href="/dashboard">
+                <i class="bi bi-gem"></i> ClaudeRocks
+            </a>
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse"
+                    data-bs-target="#navContent">
+                <span class="navbar-toggler-icon"></span>
+            </button>
+            <div class="collapse navbar-collapse" id="navContent">
+                <ul class="navbar-nav me-auto">
+                    <li class="nav-item">
+                        <a class="nav-link" href="/dashboard">
+                            <i class="bi bi-house"></i> Dashboard
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="/my-rocks">
+                            <i class="bi bi-pencil-square"></i> My Rocks
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="/explore">
+                            <i class="bi bi-people"></i> Explore
+                        </a>
+                    </li>
+                    <li class="nav-item">
+                        <a class="nav-link" href="/notifications">
+                            <i class="bi bi-bell"></i> Notifications
+                            <!--
+                            DECISION: Notification Badge
+                            A small badge shows unread count. This is updated:
+                            1. On page load (server-rendered)
+                            2. Via JavaScript polling (every 30 seconds)
+                            The badge ID lets JavaScript update it dynamically.
+                            -->
+                            {% if unread_count %}
+                            <span class="badge bg-danger rounded-pill" id="notif-badge">
+                                {{ unread_count }}
+                            </span>
+                            {% else %}
+                            <span class="badge bg-danger rounded-pill d-none" id="notif-badge">
+                                0
+                            </span>
+                            {% endif %}
+                        </a>
+                    </li>
+                </ul>
+                <div class="navbar-text text-light me-3">
+                    <i class="bi bi-person-circle"></i>
+                    {{ user.full_name }} ({{ user.organization }})
+                </div>
+                <a href="/logout" class="btn btn-outline-light btn-sm">Logout</a>
+            </div>
+        </div>
+    </nav>
+    {% endif %}
+
+    <!-- Main Content -->
+    <main class="container py-4">
+        {% block content %}{% endblock %}
+    </main>
+
+    <!-- Footer -->
+    <footer class="bg-light text-center text-muted py-3 mt-5 border-top">
+        <div class="container">
+            <small>
+                ClaudeRocks &mdash; Focus on what matters most.
+                Built as a learning tool with documented decisions.
+            </small>
+        </div>
+    </footer>
+
+    <!-- Bootstrap 5 JS Bundle (includes Popper.js for dropdowns/tooltips) -->
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"
+            integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz"
+            crossorigin="anonymous"></script>
+
+    <!-- Custom JavaScript -->
+    <script src="/static/js/app.js"></script>
+
+    {% block extra_scripts %}{% endblock %}
+</body>
+</html>

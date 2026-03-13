@@ -1,0 +1,149 @@
+<!--
+=============================================================================
+Dashboard — Today's Big Rocks at a Glance
+=============================================================================
+DECISION: Read-Only Dashboard
+The dashboard shows today's Big Rocks and key metrics without edit controls.
+Editing happens on the dedicated "My Rocks" page.
+
+This follows the principle of "overview first, details on demand" —
+the dashboard answers "what am I focused on today?" at a glance,
+while the My Rocks page provides full management capabilities.
+=============================================================================
+-->
+{% extends "base.html" %}
+
+{% block title %}Dashboard — ClaudeRocks{% endblock %}
+
+{% block content %}
+<div class="row">
+    <!-- Welcome Header -->
+    <div class="col-12 mb-4">
+        <div class="d-flex justify-content-between align-items-center">
+            <div>
+                <h2>Welcome, {{ user.full_name }}!</h2>
+                <p class="text-muted mb-0">
+                    <i class="bi bi-calendar3"></i>
+                    {{ today.strftime('%A, %B %d, %Y') }}
+                </p>
+            </div>
+            <a href="/my-rocks" class="btn btn-primary">
+                <i class="bi bi-pencil-square"></i>
+                {% if rocks | length < 3 %}Set Your Rocks{% else %}Edit Rocks{% endif %}
+            </a>
+        </div>
+    </div>
+
+    <!-- Today's Big Rocks -->
+    <div class="col-lg-8">
+        <h4 class="mb-3"><i class="bi bi-gem text-primary"></i> Today's Big Rocks</h4>
+        {% if rocks %}
+            <div class="row g-3">
+            {% for rock in rocks %}
+                <div class="col-12">
+                    <div class="card border-start border-primary border-4 h-100">
+                        <div class="card-body">
+                            <div class="d-flex justify-content-between align-items-start">
+                                <div>
+                                    <h5 class="card-title mb-1">
+                                        <span class="badge bg-primary rounded-pill me-2">#{{ rock.rock_number }}</span>
+                                        {{ rock.title }}
+                                    </h5>
+                                    {% if rock.description %}
+                                    <p class="card-text text-muted mb-0">{{ rock.description }}</p>
+                                    {% endif %}
+                                </div>
+                                <span class="badge {{ 'bg-success' if rock.visibility.value == 'public' else 'bg-secondary' }}">
+                                    <i class="bi {{ 'bi-eye' if rock.visibility.value == 'public' else 'bi-eye-slash' }}"></i>
+                                    {{ rock.visibility.value }}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            {% endfor %}
+            </div>
+
+            {% if rocks | length < 3 %}
+            <div class="alert alert-info mt-3">
+                <i class="bi bi-info-circle"></i>
+                You have {{ rocks | length }} of 3 Big Rocks set for today.
+                <a href="/my-rocks" class="alert-link">Add more</a> to fully plan your day.
+            </div>
+            {% endif %}
+        {% else %}
+            <div class="card bg-light">
+                <div class="card-body text-center py-5">
+                    <i class="bi bi-gem display-4 text-muted"></i>
+                    <h5 class="mt-3">No Big Rocks Set for Today</h5>
+                    <p class="text-muted">
+                        What are the 3 most important things you need to accomplish today?
+                    </p>
+                    <a href="/my-rocks" class="btn btn-primary">
+                        <i class="bi bi-plus-lg"></i> Set Your Big Rocks
+                    </a>
+                </div>
+            </div>
+        {% endif %}
+    </div>
+
+    <!-- Sidebar -->
+    <div class="col-lg-4">
+        <!-- Quick Stats -->
+        <div class="card mb-3">
+            <div class="card-header">
+                <i class="bi bi-bar-chart"></i> Quick Stats
+            </div>
+            <div class="card-body">
+                <div class="d-flex justify-content-between mb-2">
+                    <span>Rocks set today</span>
+                    <strong>{{ rocks | length }} / 3</strong>
+                </div>
+                <div class="progress mb-3" style="height: 8px;">
+                    <div class="progress-bar bg-primary" style="width: {{ (rocks | length) / 3 * 100 }}%"></div>
+                </div>
+                <div class="d-flex justify-content-between mb-2">
+                    <span>Public rocks</span>
+                    <strong>{{ rocks | selectattr('visibility', 'equalto', 'public') | list | length if rocks else 0 }}</strong>
+                </div>
+            </div>
+        </div>
+
+        <!-- Notifications Preview -->
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <span><i class="bi bi-bell"></i> Notifications</span>
+                {% if unread_count %}
+                <span class="badge bg-danger">{{ unread_count }} new</span>
+                {% endif %}
+            </div>
+            <div class="card-body">
+                {% if unread_count %}
+                <p class="mb-2">
+                    You have <strong>{{ unread_count }}</strong> unread notification{{ 's' if unread_count != 1 else '' }}.
+                </p>
+                <a href="/notifications" class="btn btn-outline-primary btn-sm w-100">
+                    View Notifications
+                </a>
+                {% else %}
+                <p class="text-muted mb-0">No new notifications.</p>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- Explore CTA -->
+        <div class="card mt-3">
+            <div class="card-body text-center">
+                <i class="bi bi-people display-6 text-primary"></i>
+                <h6 class="mt-2">Discover Similar Rocks</h6>
+                <p class="text-muted small">
+                    See what others in {{ user.organization }} are focused on.
+                </p>
+                <a href="/explore" class="btn btn-outline-primary btn-sm">
+                    <i class="bi bi-search"></i> Explore
+                </a>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,258 @@
+<!--
+=============================================================================
+My Rocks — Create, Edit, and Delete Big Rocks
+=============================================================================
+DECISION: Inline Editing with Modal Forms
+Rather than separate create/edit pages, we use Bootstrap modals that
+overlay the current page. This keeps users in context.
+
+ALTERNATIVES:
+- Separate pages: Simpler (no JavaScript needed for modals) but more
+  page loads and context switching.
+- Inline editing: Edit directly in the card. More fluid but complex to
+  implement with plain HTML forms.
+- HTMX: Partial page updates without full reload. Great middle ground
+  that we could adopt in v2.
+
+We use modals with HTML forms (no JavaScript needed for submission).
+Bootstrap handles the modal UI; the form POSTs to our API endpoint.
+=============================================================================
+-->
+{% extends "base.html" %}
+
+{% block title %}My Big Rocks — ClaudeRocks{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-4">
+    <div>
+        <h2><i class="bi bi-gem text-primary"></i> My Big Rocks</h2>
+        <p class="text-muted mb-0">{{ today.strftime('%A, %B %d, %Y') }}</p>
+    </div>
+    {% if rocks | length < max_rocks %}
+    <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addRockModal">
+        <i class="bi bi-plus-lg"></i> Add Rock ({{ rocks | length }}/{{ max_rocks }})
+    </button>
+    {% else %}
+    <span class="badge bg-success fs-6 p-2">
+        <i class="bi bi-check-circle"></i> All {{ max_rocks }} Rocks Set!
+    </span>
+    {% endif %}
+</div>
+
+<!-- Existing Rocks -->
+{% if rocks %}
+<div class="row g-3">
+    {% for rock in rocks %}
+    <div class="col-12">
+        <div class="card border-start border-primary border-4">
+            <div class="card-body">
+                <div class="d-flex justify-content-between align-items-start">
+                    <div class="flex-grow-1">
+                        <h5 class="card-title mb-1">
+                            <span class="badge bg-primary rounded-pill me-2">#{{ rock.rock_number }}</span>
+                            {{ rock.title }}
+                        </h5>
+                        {% if rock.description %}
+                        <p class="card-text text-muted">{{ rock.description }}</p>
+                        {% endif %}
+                        <span class="badge {{ 'bg-success' if rock.visibility.value == 'public' else 'bg-secondary' }}">
+                            <i class="bi {{ 'bi-eye' if rock.visibility.value == 'public' else 'bi-eye-slash' }}"></i>
+                            {{ rock.visibility.value }}
+                        </span>
+                    </div>
+                    <div class="btn-group ms-3">
+                        <button type="button" class="btn btn-outline-primary btn-sm"
+                                data-bs-toggle="modal"
+                                data-bs-target="#editRock{{ rock.id }}Modal">
+                            <i class="bi bi-pencil"></i> Edit
+                        </button>
+                        <button type="button" class="btn btn-outline-danger btn-sm"
+                                data-bs-toggle="modal"
+                                data-bs-target="#deleteRock{{ rock.id }}Modal">
+                            <i class="bi bi-trash"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Edit Modal for this rock -->
+    <div class="modal fade" id="editRock{{ rock.id }}Modal" tabindex="-1">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form method="POST" action="/api/rocks/{{ rock.id }}/update">
+                    <div class="modal-header">
+                        <h5 class="modal-title">Edit Big Rock #{{ rock.rock_number }}</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body">
+                        <div class="mb-3">
+                            <label class="form-label">Title</label>
+                            <input type="text" class="form-control" name="title"
+                                   value="{{ rock.title }}" required maxlength="200">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Description (optional)</label>
+                            <textarea class="form-control" name="description"
+                                      rows="3">{{ rock.description or '' }}</textarea>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label">Visibility</label>
+                            <!--
+                            DECISION: Radio Buttons for Visibility
+                            Radio buttons make the binary choice clear and
+                            prevent accidental selection. A dropdown works too
+                            but hides the options behind a click.
+                            -->
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="visibility"
+                                       value="public" id="editVis{{ rock.id }}Public"
+                                       {{ 'checked' if rock.visibility.value == 'public' else '' }}>
+                                <label class="form-check-label" for="editVis{{ rock.id }}Public">
+                                    <i class="bi bi-eye text-success"></i> Public — visible to your organization
+                                </label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="visibility"
+                                       value="private" id="editVis{{ rock.id }}Private"
+                                       {{ 'checked' if rock.visibility.value == 'private' else '' }}>
+                                <label class="form-check-label" for="editVis{{ rock.id }}Private">
+                                    <i class="bi bi-eye-slash text-secondary"></i> Private — only you can see this
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-primary">Save Changes</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Delete Confirmation Modal -->
+    <!--
+    DECISION: Confirmation Modal for Deletes
+    Destructive actions should always require confirmation to prevent
+    accidental data loss. A modal is less disruptive than a separate page.
+    ALTERNATIVE: Undo functionality (soft delete with timer). Better UX
+    but more complex to implement.
+    -->
+    <div class="modal fade" id="deleteRock{{ rock.id }}Modal" tabindex="-1">
+        <div class="modal-dialog modal-sm">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title">Delete Rock?</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <p>Are you sure you want to delete <strong>"{{ rock.title }}"</strong>?</p>
+                    <p class="text-muted small mb-0">This action is logged but cannot be undone.</p>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <form method="POST" action="/api/rocks/{{ rock.id }}/delete" class="d-inline">
+                        <button type="submit" class="btn btn-danger">
+                            <i class="bi bi-trash"></i> Delete
+                        </button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="card bg-light">
+    <div class="card-body text-center py-5">
+        <i class="bi bi-gem display-4 text-muted"></i>
+        <h4 class="mt-3">No Big Rocks Yet</h4>
+        <p class="text-muted">
+            The "Big Rocks" concept comes from Stephen Covey's time management method:
+            if you put big rocks in a jar first, the small pebbles and sand fill in around them.
+            But if you start with sand, the big rocks won't fit.
+        </p>
+        <p class="text-muted">
+            <strong>What are your 3 most important priorities today?</strong>
+        </p>
+        <button type="button" class="btn btn-primary btn-lg" data-bs-toggle="modal" data-bs-target="#addRockModal">
+            <i class="bi bi-plus-lg"></i> Add Your First Rock
+        </button>
+    </div>
+</div>
+{% endif %}
+
+<!-- Add Rock Modal -->
+{% if rocks | length < max_rocks %}
+<div class="modal fade" id="addRockModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <form method="POST" action="/api/rocks">
+                <div class="modal-header">
+                    <h5 class="modal-title"><i class="bi bi-plus-lg"></i> Add Big Rock</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body">
+                    <div class="mb-3">
+                        <label class="form-label">Rock Number</label>
+                        <select class="form-select" name="rock_number" required>
+                            <!--
+                            DECISION: Dynamic Available Numbers
+                            Only show rock numbers that aren't already taken.
+                            This prevents the "duplicate rock_number" error
+                            from ever reaching the user.
+                            -->
+                            {% set used_numbers = rocks | map(attribute='rock_number') | list %}
+                            {% for n in [1, 2, 3] %}
+                                {% if n not in used_numbers %}
+                                <option value="{{ n }}">#{{ n }}</option>
+                                {% endif %}
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Title</label>
+                        <input type="text" class="form-control" name="title"
+                               required maxlength="200"
+                               placeholder="e.g., Finalize Q2 product roadmap">
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Description (optional)</label>
+                        <textarea class="form-control" name="description" rows="3"
+                                  placeholder="Add details to help find collaborators..."></textarea>
+                        <div class="form-text">
+                            More detail helps the system find similar rocks across your organization.
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Visibility</label>
+                        <div class="form-check">
+                            <input class="form-check-input" type="radio" name="visibility"
+                                   value="public" id="addVisPublic" checked>
+                            <label class="form-check-label" for="addVisPublic">
+                                <i class="bi bi-eye text-success"></i> Public — visible to your organization
+                            </label>
+                        </div>
+                        <div class="form-check">
+                            <input class="form-check-input" type="radio" name="visibility"
+                                   value="private" id="addVisPrivate">
+                            <label class="form-check-label" for="addVisPrivate">
+                                <i class="bi bi-eye-slash text-secondary"></i> Private — only you can see this
+                            </label>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary">
+                        <i class="bi bi-gem"></i> Create Rock
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}

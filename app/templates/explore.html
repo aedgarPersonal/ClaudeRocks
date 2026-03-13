@@ -1,0 +1,100 @@
+<!--
+=============================================================================
+Explore Page — Discover Similar Big Rocks Across the Organization
+=============================================================================
+DECISION: Organization-Wide View with Similarity Highlighting
+This page shows all public Big Rocks from the user's organization,
+grouped by person. Rocks that are similar to the current user's rocks
+are highlighted with a match badge showing the similarity score.
+
+This is the key collaboration feature — it answers:
+"Is anyone else in my organization working on something similar to me?"
+
+DESIGN DECISIONS:
+- Group by person (not by topic): Users think in terms of colleagues,
+  not abstract topic clusters. Seeing "Alice is working on X" is more
+  actionable than "Topic: Customer Experience".
+- Similarity badges: Color-coded score badges (green/yellow) make
+  matches immediately visible without requiring a separate search.
+- Same-day only: Shows today's rocks for relevance. Past rocks would
+  add noise. A date picker could be added for historical view.
+=============================================================================
+-->
+{% extends "base.html" %}
+
+{% block title %}Explore — ClaudeRocks{% endblock %}
+
+{% block content %}
+<div class="mb-4">
+    <h2><i class="bi bi-people text-primary"></i> Explore {{ user.organization }}</h2>
+    <p class="text-muted">
+        Discover what others are focused on today. Highlighted items are similar to your Big Rocks.
+    </p>
+</div>
+
+{% if users_rocks %}
+<div class="row g-4">
+    {% for uid, data in users_rocks.items() %}
+    <div class="col-md-6 col-lg-4">
+        <div class="card h-100">
+            <div class="card-header bg-light">
+                <h5 class="mb-0">
+                    <i class="bi bi-person-circle text-primary"></i>
+                    {{ data.user.full_name }}
+                </h5>
+            </div>
+            <div class="card-body">
+                {% for rock in data.rocks %}
+                <div class="mb-3 {{ 'pb-3 border-bottom' if not loop.last else '' }}">
+                    <div class="d-flex justify-content-between align-items-start">
+                        <div>
+                            <h6 class="mb-1">
+                                <span class="badge bg-primary rounded-pill me-1">#{{ rock.rock_number }}</span>
+                                {{ rock.title }}
+                            </h6>
+                            {% if rock.description %}
+                            <p class="text-muted small mb-1">{{ rock.description }}</p>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <!--
+                    DECISION: Match Score Display
+                    We show the similarity percentage and which of the user's
+                    rocks it matches. This transparency builds trust —
+                    users can see WHY the system thinks they should collaborate.
+
+                    The color coding:
+                    - Green (>= 30%): Strong match, likely related work
+                    - Yellow (15-29%): Possible match, worth a look
+                    -->
+                    {% if rock.id in matches %}
+                    <div class="mt-1">
+                        <span class="badge {{ 'bg-success' if matches[rock.id].score >= 0.3 else 'bg-warning text-dark' }}">
+                            <i class="bi bi-link-45deg"></i>
+                            {{ (matches[rock.id].score * 100) | int }}% similar to your "{{ matches[rock.id].my_rock_title }}"
+                        </span>
+                    </div>
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% else %}
+<div class="card bg-light">
+    <div class="card-body text-center py-5">
+        <i class="bi bi-people display-4 text-muted"></i>
+        <h4 class="mt-3">No Public Rocks from Your Organization Today</h4>
+        <p class="text-muted">
+            Be the first to set your Big Rocks! When others in
+            <strong>{{ user.organization }}</strong> set theirs, they'll appear here.
+        </p>
+        <a href="/my-rocks" class="btn btn-primary">
+            <i class="bi bi-gem"></i> Set Your Rocks
+        </a>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
