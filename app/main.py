@@ -2,33 +2,35 @@
 # ClaudeRocks — Main Application Entry Point
 # =============================================================================
 #
-# This is the FastAPI application factory. It creates and configures the
-# application, registers routes, and sets up middleware.
+# DECISION: FastAPI as a Pure JSON API + SPA Static File Server
+# This application serves two roles:
+# 1. JSON API backend (all /api/* routes)
+# 2. Static file server for the React SPA (in production)
 #
-# DECISION: Application Factory Pattern
-# We create the app in a module-level variable rather than inside a function.
-# FastAPI convention is to have `app = FastAPI()` at module level so that
-# uvicorn can find it: `uvicorn app.main:app`
+# ARCHITECTURE (SPA + API on same origin):
+# - Development: Vite dev server (port 5173) proxies /api/* to FastAPI (port 8000)
+# - Production: FastAPI serves the built React app from frontend/dist/
 #
-# ALTERNATIVE: Factory function (create_app()). Common in Flask, useful when
-# you need different configurations (testing vs production). We could add
-# this later if needed, but for learning purposes, the simpler approach
-# is clearer.
+# ALTERNATIVES CONSIDERED:
+# - Separate frontend/backend deployments: More scalable but requires CORS
+#   configuration and separate hosting. Better for large teams.
+# - Nginx reverse proxy: Nginx serves static files, proxies /api to FastAPI.
+#   More performant but adds infrastructure complexity.
+# - CDN for static files: Best performance (edge caching) but requires
+#   build pipeline integration (S3 + CloudFront, Vercel, Netlify).
 #
-# TO RUN THIS APPLICATION:
-#   1. pip install -r requirements.txt
-#   2. uvicorn app.main:app --reload
-#   3. Open http://localhost:8000 in your browser
-#
-# The --reload flag watches for file changes and restarts the server
-# automatically. Remove it in production for better performance.
+# Same-origin serving is simplest: one process, one port, no CORS issues
+# in production. CORS middleware is added for development (different ports).
 # =============================================================================
 
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 
 from app.config import settings
 from app.database import create_tables
@@ -38,42 +40,19 @@ from app.routes import auth_routes, rocks_routes, notification_routes
 # =============================================================================
 # Application Lifespan
 # =============================================================================
-# DECISION: Lifespan Context Manager (FastAPI 0.95+)
-# The lifespan function runs code on startup and shutdown.
-#
-# ALTERNATIVE: @app.on_event("startup") / @app.on_event("shutdown") decorators.
-# These are deprecated in newer FastAPI versions. The lifespan context manager
-# is the modern approach and allows sharing resources between startup/shutdown.
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    Application lifecycle management.
-
-    Startup: Create database tables if they don't exist.
-    Shutdown: (cleanup would go here — close connections, flush caches, etc.)
-    """
-    # --- Startup ---
+    """Application lifecycle management."""
     await create_tables()
     print(f"  {settings.APP_NAME} is ready!")
     print(f"  Database: {settings.DATABASE_URL}")
     print(f"  Debug mode: {settings.DEBUG}")
     yield
-    # --- Shutdown ---
-    # Nothing to clean up for now. In production, you might:
-    # - Close database connection pools
-    # - Flush pending audit logs
-    # - Send shutdown notification to monitoring
 
 
 # =============================================================================
 # Create the FastAPI Application
 # =============================================================================
-# DECISION: FastAPI Configuration
-#
-# title, description, version: Shown in auto-generated API docs (/docs)
-# docs_url="/docs": Swagger UI for interactive API testing
-#   ALTERNATIVE: Set to None to disable in production (security)
-# redoc_url="/redoc": ReDoc alternative API documentation
 app = FastAPI(
     title=settings.APP_NAME,
     description=(
@@ -81,57 +60,87 @@ app = FastAPI(
         "priorities, discover similar initiatives across the organization, "
         "and collaborate to reduce duplicated effort."
     ),
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
 
 # =============================================================================
-# Static Files
+# CORS Middleware
 # =============================================================================
-# DECISION: Serve Static Files via FastAPI
-# FastAPI can serve CSS, JS, and images directly. This is simple and works
-# great for development and small-scale deployment.
+# DECISION: Allow Cross-Origin Requests from Vite Dev Server
+# During development, the React app runs on http://localhost:5173 and the
+# FastAPI server runs on http://localhost:8000. These are different origins,
+# so the browser blocks cross-origin requests by default (Same-Origin Policy).
 #
-# ALTERNATIVE: Use a CDN (CloudFront, Cloudflare) or reverse proxy (Nginx)
-# to serve static files. More performant for production because:
-# 1. CDNs cache files at edge locations worldwide
-# 2. Nginx handles static files without hitting Python
-# 3. Reduces load on the application server
+# CORSMiddleware adds headers that tell the browser to allow requests from
+# the Vite dev server:
+# - Access-Control-Allow-Origin: http://localhost:5173
+# - Access-Control-Allow-Credentials: true (required for cookies!)
+# - Access-Control-Allow-Methods: * (GET, POST, PUT, DELETE, etc.)
 #
-# For learning and small teams, FastAPI's built-in static serving is fine.
-app.mount("/static", StaticFiles(directory="app/static"), name="static")
+# SECURITY NOTE: In production, both the API and SPA are served from the
+# same origin, so CORS is not needed. The allowed origins list should be
+# restricted to known development URLs only.
+#
+# CRITICAL: allow_credentials=True is required because we use HTTP-only
+# cookies for authentication. Without it, the browser will not send cookies
+# in cross-origin requests, and authentication will fail in development.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",   # Vite dev server
+        "http://localhost:3000",   # Alternative dev port
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # =============================================================================
 # Register Route Modules
 # =============================================================================
-# DECISION: Router Modules (not inline routes)
-# Each feature area has its own router module. This keeps the main file
-# clean and makes it easy to find routes by feature.
-#
-# ALTERNATIVE: Define all routes in main.py. Works for tiny apps but
-# becomes unmanageable past ~10 routes.
 app.include_router(auth_routes.router)
 app.include_router(rocks_routes.router)
 app.include_router(notification_routes.router)
 
 
 # =============================================================================
-# Root Route
+# SPA Static File Serving (Production)
 # =============================================================================
-@app.get("/")
-async def root():
-    """
-    Redirect the root URL to the dashboard (or login if not authenticated).
+# DECISION: Serve React Build from FastAPI in Production
+# After running `npm run build` in the frontend/ directory, the built files
+# are placed in frontend/dist/. FastAPI serves these as static files.
+#
+# The catch-all route ensures that React Router's client-side routing works:
+# when a user navigates to /dashboard or /my-rocks directly (or refreshes),
+# the server returns index.html, and React Router handles the routing.
+#
+# WITHOUT the catch-all: Visiting /dashboard directly would return 404 because
+# there's no server-side route for /dashboard (it's a React route).
 
-    DECISION: Redirect vs Landing Page
-    We redirect to /dashboard which itself redirects to /login if not
-    authenticated. This two-step redirect is simple and ensures the
-    authentication check happens in one place (get_current_user dependency).
+FRONTEND_DIR = Path(__file__).parent.parent / "frontend" / "dist"
 
-    ALTERNATIVE: A public landing page explaining the app with login/register
-    buttons. Better for public-facing apps but unnecessary for an internal
-    organizational tool.
-    """
-    return RedirectResponse(url="/dashboard")
+if FRONTEND_DIR.exists():
+    # Serve static assets (JS, CSS, images) from the build directory
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIR / "assets"), name="spa-assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        """
+        SPA catch-all route.
+
+        DECISION: Serve index.html for All Non-API Routes
+        This enables client-side routing. The React app's JavaScript handles
+        the URL and renders the appropriate component.
+
+        ORDER MATTERS: This catch-all is registered AFTER all API routes,
+        so /api/* routes take priority. Only unmatched paths fall through here.
+        """
+        # Try to serve the exact file (for favicon.ico, robots.txt, etc.)
+        file_path = FRONTEND_DIR / full_path
+        if file_path.is_file():
+            return FileResponse(file_path)
+        # For all other paths, serve index.html (React Router handles routing)
+        return FileResponse(FRONTEND_DIR / "index.html")

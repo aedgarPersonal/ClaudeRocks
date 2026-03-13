@@ -1,32 +1,35 @@
 # =============================================================================
-# Big Rocks Routes
+# Big Rocks Routes — JSON API
 # =============================================================================
 #
-# DECISION: CRUD Operations for Big Rocks
-# This module handles Create, Read, Update, and Delete operations for
-# Big Rocks — the core feature of the application.
+# DECISION: RESTful JSON API (SPA Migration)
+# Previously, these routes used Form() parameters and returned HTML templates
+# or RedirectResponses. Now they follow REST conventions:
+#
+# - GET    /api/rocks         → List today's rocks (or by date)
+# - POST   /api/rocks         → Create a new rock (JSON body)
+# - PUT    /api/rocks/{id}    → Update a rock (JSON body)
+# - DELETE /api/rocks/{id}    → Delete a rock
+# - GET    /api/explore       → Organization-wide public rocks with match data
+#
+# DECISION: REST Verbs (PUT/DELETE) Instead of POST-with-URL-pattern
+# HTML forms only support GET/POST, which is why the old Jinja2 app used
+# POST /api/rocks/{id}/update and POST /api/rocks/{id}/delete.
+# The React SPA uses fetch() which supports all HTTP methods, so we can
+# use proper REST semantics: PUT for updates, DELETE for removals.
 #
 # BUSINESS RULES:
-# 1. Each user can have at most 3 Big Rocks per day
-# 2. Rocks can be public (visible to organization) or private
+# 1. Max 3 Big Rocks per user per day
+# 2. Public rocks visible to organization via /api/explore
 # 3. Every mutation is audit-logged
 # 4. Creating/updating a public rock triggers similarity matching
-#    and notifications
-#
-# ROUTE STRUCTURE:
-# - GET  /dashboard         → Dashboard with today's rocks
-# - GET  /my-rocks          → Manage today's Big Rocks
-# - POST /api/rocks         → Create a new Big Rock
-# - PUT  /api/rocks/{id}    → Update a Big Rock
-# - DELETE /api/rocks/{id}  → Delete a Big Rock
-# - GET  /explore           → Browse organization's public rocks
 # =============================================================================
 
 from datetime import date
+from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Form, status
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
-from fastapi.templating import Jinja2Templates
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, func
 
@@ -36,110 +39,229 @@ from app.auth import get_current_user
 from app.services.audit_service import log_audit, rock_to_dict
 from app.services.notification_service import check_and_notify_matches
 from app.services.matching_service import find_similar_rocks
+from app.schemas import RockCreate, RockUpdate, RockResponse, UserResponse, ExploreUserResponse
 
 router = APIRouter()
-templates = Jinja2Templates(directory="app/templates")
 
 
 # =============================================================================
-# HTML Page Routes
+# API Routes
 # =============================================================================
 
-@router.get("/dashboard", response_class=HTMLResponse)
-async def dashboard(
-    request: Request,
+@router.get("/api/rocks")
+async def list_rocks(
+    rock_date: Optional[str] = Query(None, description="Date filter (YYYY-MM-DD). Defaults to today."),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Dashboard showing today's Big Rocks and recent notifications.
+    List the current user's Big Rocks for a given date.
 
-    DECISION: Dashboard as the Home Page
-    After login, users land on the dashboard which shows:
-    1. Their 3 Big Rocks for today (or prompts to create them)
-    2. Unread notification count
-    3. Quick links to explore and manage rocks
+    DECISION: Default to Today
+    If no date is provided, returns today's rocks. This matches the typical
+    use case — executives plan their current day's priorities.
 
-    ALTERNATIVE: Separate landing page with organization overview.
-    Simpler to go straight to the user's rocks — it's the primary action.
+    DECISION: Return Array (not paginated)
+    Max 3 rocks per day means pagination is unnecessary. A simple array
+    response keeps the API clean and the frontend simple.
     """
-    today = date.today()
+    target_date = date.fromisoformat(rock_date) if rock_date else date.today()
 
-    # Fetch today's rocks for the current user
     result = await db.execute(
         select(BigRock).where(
-            and_(BigRock.user_id == user.id, BigRock.rock_date == today)
+            and_(BigRock.user_id == user.id, BigRock.rock_date == target_date)
         ).order_by(BigRock.rock_number)
     )
     rocks = result.scalars().all()
-
-    # Count unread notifications
-    notif_result = await db.execute(
-        select(func.count(Notification.id)).where(
-            and_(Notification.user_id == user.id, Notification.is_read == False)
-        )
-    )
-    unread_count = notif_result.scalar()
-
-    return templates.TemplateResponse("dashboard.html", {
-        "request": request,
-        "user": user,
-        "rocks": rocks,
-        "today": today,
-        "unread_count": unread_count,
-    })
+    return [RockResponse.model_validate(r) for r in rocks]
 
 
-@router.get("/my-rocks", response_class=HTMLResponse)
-async def my_rocks_page(
-    request: Request,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """Page for managing today's Big Rocks (create/edit/delete)."""
-    today = date.today()
-    result = await db.execute(
-        select(BigRock).where(
-            and_(BigRock.user_id == user.id, BigRock.rock_date == today)
-        ).order_by(BigRock.rock_number)
-    )
-    rocks = result.scalars().all()
-
-    # Count unread notifications for the nav badge
-    notif_result = await db.execute(
-        select(func.count(Notification.id)).where(
-            and_(Notification.user_id == user.id, Notification.is_read == False)
-        )
-    )
-    unread_count = notif_result.scalar()
-
-    return templates.TemplateResponse("my_rocks.html", {
-        "request": request,
-        "user": user,
-        "rocks": rocks,
-        "today": today,
-        "unread_count": unread_count,
-        "max_rocks": 3,
-    })
-
-
-@router.get("/explore", response_class=HTMLResponse)
-async def explore_page(
-    request: Request,
+@router.post("/api/rocks", status_code=status.HTTP_201_CREATED)
+async def create_rock(
+    data: RockCreate,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Explore page showing all public Big Rocks in the organization.
+    Create a new Big Rock for today.
 
-    DECISION: Organization-Scoped Exploration
-    Users can only see rocks from their own organization. This provides
-    organizational boundary enforcement without complex role-based access.
+    BUSINESS RULE: Maximum 3 rocks per day.
+    This constraint is the core of the "Big Rocks" concept — forcing
+    prioritization by limiting to 3 items.
+    """
+    today = date.today()
 
-    FEATURE: Similarity Matching Display
-    If the current user has Big Rocks, the explore page highlights which
-    of their rocks are similar to others, making collaboration opportunities
-    immediately visible.
+    # Check if user already has 3 rocks today
+    count_result = await db.execute(
+        select(func.count(BigRock.id)).where(
+            and_(BigRock.user_id == user.id, BigRock.rock_date == today)
+        )
+    )
+    if count_result.scalar() >= 3:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Maximum 3 Big Rocks per day. Focus on what matters most!",
+        )
+
+    # Check for duplicate rock_number
+    existing = await db.execute(
+        select(BigRock).where(
+            and_(
+                BigRock.user_id == user.id,
+                BigRock.rock_date == today,
+                BigRock.rock_number == data.rock_number,
+            )
+        )
+    )
+    if existing.scalar_one_or_none():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Big Rock #{data.rock_number} already exists for today.",
+        )
+
+    vis = Visibility.PUBLIC if data.visibility == "public" else Visibility.PRIVATE
+    rock = BigRock(
+        user_id=user.id,
+        title=data.title,
+        description=data.description,
+        rock_date=today,
+        visibility=vis,
+        rock_number=data.rock_number,
+    )
+    db.add(rock)
+    await db.flush()
+
+    # Audit the creation
+    await log_audit(
+        db=db,
+        user_id=user.id,
+        entity_type="big_rock",
+        entity_id=rock.id,
+        action="create",
+        new_value=rock_to_dict(rock),
+    )
+
+    # Check for similar rocks and create notifications
+    await check_and_notify_matches(db, user, rock)
+
+    return RockResponse.model_validate(rock)
+
+
+@router.put("/api/rocks/{rock_id}")
+async def update_rock(
+    rock_id: int,
+    data: RockUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Update an existing Big Rock.
+
+    DECISION: Partial Updates (PATCH-style on PUT)
+    Only provided fields are updated. This lets the frontend send just the
+    fields that changed (e.g., toggling visibility without resending title).
+
+    ALTERNATIVE: Require all fields (true PUT semantics). More strict but
+    forces the frontend to always send the complete object. PATCH would be
+    the "correct" HTTP method for partial updates, but PUT is more commonly
+    used in practice for simplicity.
+    """
+    result = await db.execute(
+        select(BigRock).where(
+            and_(BigRock.id == rock_id, BigRock.user_id == user.id)
+        )
+    )
+    rock = result.scalar_one_or_none()
+    if not rock:
+        raise HTTPException(status_code=404, detail="Big Rock not found")
+
+    # Capture old values for audit
+    old_values = rock_to_dict(rock)
+
+    # Apply updates (only non-None fields)
+    if data.title is not None:
+        rock.title = data.title
+    if data.description is not None:
+        rock.description = data.description
+    if data.visibility is not None:
+        rock.visibility = Visibility.PUBLIC if data.visibility == "public" else Visibility.PRIVATE
+
+    # Audit the update
+    await log_audit(
+        db=db,
+        user_id=user.id,
+        entity_type="big_rock",
+        entity_id=rock.id,
+        action="update",
+        old_value=old_values,
+        new_value=rock_to_dict(rock),
+    )
+
+    # Re-check for similar rocks
+    await check_and_notify_matches(db, user, rock)
+
+    return RockResponse.model_validate(rock)
+
+
+@router.delete("/api/rocks/{rock_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_rock(
+    rock_id: int,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Delete a Big Rock.
+
+    DECISION: Hard Delete with Audit Log
+    The rock is physically deleted, but the audit log preserves what existed.
+    Returns 204 No Content (REST convention for successful deletes).
+    """
+    result = await db.execute(
+        select(BigRock).where(
+            and_(BigRock.id == rock_id, BigRock.user_id == user.id)
+        )
+    )
+    rock = result.scalar_one_or_none()
+    if not rock:
+        raise HTTPException(status_code=404, detail="Big Rock not found")
+
+    await log_audit(
+        db=db,
+        user_id=user.id,
+        entity_type="big_rock",
+        entity_id=rock.id,
+        action="delete",
+        old_value=rock_to_dict(rock),
+    )
+
+    await db.delete(rock)
+    return None
+
+
+@router.get("/api/explore")
+async def explore(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Get all public Big Rocks in the user's organization for today,
+    grouped by user, with similarity match data.
+
+    DECISION: Pre-computed Match Data in Response
+    Rather than making the frontend call a separate matching API, we compute
+    similarity scores server-side and include them in the response. This keeps
+    the TF-IDF logic on the backend (where scikit-learn is available) and
+    reduces the number of API calls.
+
+    RESPONSE STRUCTURE:
+    [
+        {
+            "user": {id, email, full_name, ...},
+            "rocks": [{id, title, description, ...}, ...],
+            "matches": {rock_id: {score: 0.45, my_rock_title: "..."}}
+        },
+        ...
+    ]
     """
     today = date.today()
 
@@ -164,7 +286,7 @@ async def explore_page(
     )
     org_rocks = org_rocks_result.all()
 
-    # Group rocks by user for display
+    # Group rocks by user
     users_rocks = {}
     for row in org_rocks:
         uid = row.User.id
@@ -193,222 +315,24 @@ async def explore_page(
             target_text = f"{rock.title} {rock.description or ''}"
             rock_matches = find_similar_rocks(target_text, candidates)
             for m in rock_matches:
-                matches[m["id"]] = {
+                matches[str(m["id"])] = {
                     "score": m["similarity_score"],
                     "my_rock_title": rock.title,
                 }
 
-    # Count unread notifications for nav badge
-    notif_result = await db.execute(
-        select(func.count(Notification.id)).where(
-            and_(Notification.user_id == user.id, Notification.is_read == False)
-        )
-    )
-    unread_count = notif_result.scalar()
+    # Build response
+    result = []
+    for uid, data in users_rocks.items():
+        user_matches = {}
+        for rock in data["rocks"]:
+            rock_id_str = str(rock.id)
+            if rock_id_str in matches:
+                user_matches[rock_id_str] = matches[rock_id_str]
 
-    return templates.TemplateResponse("explore.html", {
-        "request": request,
-        "user": user,
-        "users_rocks": users_rocks,
-        "matches": matches,
-        "today": today,
-        "unread_count": unread_count,
-    })
+        result.append(ExploreUserResponse(
+            user=UserResponse.model_validate(data["user"]),
+            rocks=[RockResponse.model_validate(r) for r in data["rocks"]],
+            matches=user_matches,
+        ))
 
-
-# =============================================================================
-# API Routes
-# =============================================================================
-
-@router.post("/api/rocks")
-async def create_rock(
-    request: Request,
-    title: str = Form(...),
-    description: str = Form(""),
-    visibility: str = Form("public"),
-    rock_number: int = Form(...),
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Create a new Big Rock for today.
-
-    BUSINESS RULE: Maximum 3 rocks per day.
-    This constraint is the core of the "Big Rocks" concept — forcing
-    prioritization by limiting to 3 items. More items would defeat the
-    purpose of identifying truly important work.
-
-    DECISION: Application-Level Constraint (not database)
-    We check the count in code rather than using a database constraint.
-    This provides better error messages and is easier to modify.
-
-    ALTERNATIVE: Database CHECK constraint or trigger. More reliable
-    (can't be bypassed by direct SQL) but harder to produce user-friendly
-    error messages.
-    """
-    today = date.today()
-
-    # Check if user already has 3 rocks today
-    count_result = await db.execute(
-        select(func.count(BigRock.id)).where(
-            and_(BigRock.user_id == user.id, BigRock.rock_date == today)
-        )
-    )
-    count = count_result.scalar()
-    if count >= 3:
-        return JSONResponse(
-            status_code=400,
-            content={"detail": "Maximum 3 Big Rocks per day. Focus on what matters most!"},
-        )
-
-    # Check for duplicate rock_number for today
-    existing = await db.execute(
-        select(BigRock).where(
-            and_(
-                BigRock.user_id == user.id,
-                BigRock.rock_date == today,
-                BigRock.rock_number == rock_number,
-            )
-        )
-    )
-    if existing.scalar_one_or_none():
-        return JSONResponse(
-            status_code=400,
-            content={"detail": f"Big Rock #{rock_number} already exists for today."},
-        )
-
-    vis = Visibility.PUBLIC if visibility == "public" else Visibility.PRIVATE
-    rock = BigRock(
-        user_id=user.id,
-        title=title,
-        description=description,
-        rock_date=today,
-        visibility=vis,
-        rock_number=rock_number,
-    )
-    db.add(rock)
-    await db.flush()
-
-    # Audit the creation
-    await log_audit(
-        db=db,
-        user_id=user.id,
-        entity_type="big_rock",
-        entity_id=rock.id,
-        action="create",
-        new_value=rock_to_dict(rock),
-    )
-
-    # Check for similar rocks and create notifications
-    await check_and_notify_matches(db, user, rock)
-
-    return RedirectResponse(url="/my-rocks", status_code=302)
-
-
-@router.post("/api/rocks/{rock_id}/update")
-async def update_rock(
-    rock_id: int,
-    request: Request,
-    title: str = Form(...),
-    description: str = Form(""),
-    visibility: str = Form("public"),
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Update an existing Big Rock.
-
-    DECISION: POST for Updates (not PUT)
-    HTML forms only support GET and POST methods. To use PUT/DELETE, we'd
-    need JavaScript (fetch API). We use POST with a separate URL pattern
-    (/api/rocks/{id}/update) for simplicity.
-
-    ALTERNATIVE: Use JavaScript fetch() with PUT method. More RESTful but
-    requires JavaScript and doesn't degrade gracefully without it.
-
-    The audit log captures both the old and new values, creating a complete
-    change history for every modification.
-    """
-    # Fetch the existing rock
-    result = await db.execute(
-        select(BigRock).where(
-            and_(BigRock.id == rock_id, BigRock.user_id == user.id)
-        )
-    )
-    rock = result.scalar_one_or_none()
-    if not rock:
-        raise HTTPException(status_code=404, detail="Big Rock not found")
-
-    # Capture old values for audit
-    old_values = rock_to_dict(rock)
-
-    # Update the rock
-    rock.title = title
-    rock.description = description
-    rock.visibility = Visibility.PUBLIC if visibility == "public" else Visibility.PRIVATE
-
-    # Audit the update
-    await log_audit(
-        db=db,
-        user_id=user.id,
-        entity_type="big_rock",
-        entity_id=rock.id,
-        action="update",
-        old_value=old_values,
-        new_value=rock_to_dict(rock),
-    )
-
-    # Re-check for similar rocks (content may have changed)
-    await check_and_notify_matches(db, user, rock)
-
-    return RedirectResponse(url="/my-rocks", status_code=302)
-
-
-@router.post("/api/rocks/{rock_id}/delete")
-async def delete_rock(
-    rock_id: int,
-    request: Request,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Delete a Big Rock.
-
-    DECISION: Hard Delete with Audit Log
-    We physically delete the rock from the database but preserve a record
-    in the audit log with the old values.
-
-    ALTERNATIVE: Soft Delete
-    Add an is_deleted flag and filter it out of queries. Advantages:
-    - Data is never lost
-    - Can "undo" deletes
-    - Referential integrity maintained (notifications can still reference it)
-    Disadvantages:
-    - Every query needs WHERE is_deleted = false
-    - Database grows indefinitely
-    - GDPR "right to erasure" requires actual deletion anyway
-
-    For this app, hard delete + audit log gives us history without the
-    complexity of soft deletes.
-    """
-    result = await db.execute(
-        select(BigRock).where(
-            and_(BigRock.id == rock_id, BigRock.user_id == user.id)
-        )
-    )
-    rock = result.scalar_one_or_none()
-    if not rock:
-        raise HTTPException(status_code=404, detail="Big Rock not found")
-
-    # Audit the deletion (capture what was deleted)
-    await log_audit(
-        db=db,
-        user_id=user.id,
-        entity_type="big_rock",
-        entity_id=rock.id,
-        action="delete",
-        old_value=rock_to_dict(rock),
-    )
-
-    await db.delete(rock)
-    return RedirectResponse(url="/my-rocks", status_code=302)
+    return result

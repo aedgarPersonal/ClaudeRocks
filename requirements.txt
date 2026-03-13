@@ -1,17 +1,26 @@
 # =============================================================================
-# ClaudeRocks - Requirements
+# ClaudeRocks - Requirements (v2.0 — React SPA Edition)
 # =============================================================================
 #
 # DECISION: Package Selection Philosophy
 # We chose minimal, well-maintained packages that each serve a single purpose.
 #
-# ALTERNATIVES CONSIDERED:
-# - Django: Full-featured but heavyweight; includes ORM, admin, auth out of box.
-#   Rejected because FastAPI offers better async support, auto-generated API docs,
-#   and a lighter footprint that's easier to learn.
-# - Flask: Lightweight and flexible, but lacks built-in async support and
-#   automatic request validation. FastAPI's Pydantic integration is superior
-#   for API development.
+# ARCHITECTURE CHANGE (v1 → v2):
+# v1 used Jinja2 server-side rendering with Bootstrap CSS.
+# v2 uses a React SPA (in frontend/) with Tailwind CSS.
+# The backend is now a pure JSON API — no HTML templating needed.
+#
+# WHAT CHANGED:
+# - REMOVED: jinja2 (no longer rendering HTML on server)
+# - REMOVED: python-multipart (API now accepts JSON, not form data)
+# - ADDED: nothing new on Python side — the frontend is entirely JavaScript
+#
+# ALTERNATIVES CONSIDERED for frontend:
+# - Vue 3 + Vite: Simpler learning curve, elegant API. Good alternative.
+# - Svelte + SvelteKit: Newest approach, less boilerplate. Smaller ecosystem.
+# - HTMX + Alpine.js: No build step, progressive enhancement. Not a true SPA.
+# We chose React because it's the most widely used, has the largest ecosystem,
+# and is the most marketable skill for learners.
 # =============================================================================
 
 # --- Web Framework ---
@@ -23,38 +32,17 @@ uvicorn[standard]==0.34.2       # ASGI server to run FastAPI
 # --- Database ---
 # SQLAlchemy: Python SQL toolkit and ORM
 # Why: Most mature Python ORM, supports SQLite → PostgreSQL migration path
-# ALTERNATIVE: Tortoise ORM (async-native) - rejected for smaller ecosystem
 sqlalchemy==2.0.40
 aiosqlite==0.21.0               # Async SQLite driver
 
 # --- Authentication ---
 # DECISION: JWT (JSON Web Tokens) for stateless authentication
-# ALTERNATIVES CONSIDERED:
-# - Session-based auth: Simpler but requires server-side session storage,
-#   harder to scale horizontally. Good for monoliths.
-# - OAuth2 with external provider: More secure for production but adds
-#   complexity and external dependency. Would use in production.
 # We chose JWT because it's stateless, widely understood, and educational.
 python-jose[cryptography]==3.5.0  # JWT encoding/decoding
-bcrypt>=4.0.0                     # Password hashing (used directly, not via passlib)
-
-# --- Frontend Templating ---
-# Jinja2: Template engine (used by FastAPI for server-side rendering)
-# ALTERNATIVE: React/Vue SPA - rejected because no Node.js available,
-# and server-side rendering is simpler to learn and deploy
-jinja2==3.1.6
-python-multipart==0.0.20         # Form data parsing for login forms
+bcrypt>=4.0.0                     # Password hashing
 
 # --- Text Similarity (Big Rocks Matching) ---
-# scikit-learn: Machine learning library for TF-IDF vectorization
-# DECISION: TF-IDF + Cosine Similarity for matching Big Rocks
-# ALTERNATIVES CONSIDERED:
-# - Claude API for semantic matching: More accurate but costs money,
-#   requires API key, adds external dependency
-# - Simple keyword overlap (Jaccard similarity): Too basic, misses
-#   synonyms and related concepts
-# - Sentence transformers / embeddings: More accurate than TF-IDF but
-#   requires large model downloads (400MB+)
+# scikit-learn: ML library for TF-IDF vectorization + cosine similarity
 # TF-IDF is the sweet spot: no external dependencies, no cost, good accuracy
 scikit-learn==1.6.1
 

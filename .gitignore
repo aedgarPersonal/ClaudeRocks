@@ -30,6 +30,10 @@ env/
 .DS_Store
 Thumbs.db
 
+# Frontend (React SPA)
+frontend/node_modules/
+frontend/dist/
+
 # Testing
 .pytest_cache/
 .coverage

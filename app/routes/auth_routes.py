@@ -1,63 +1,48 @@
 # =============================================================================
-# Authentication Routes
+# Authentication Routes — JSON API
 # =============================================================================
 #
-# DECISION: Server-Side Rendered Forms + API Endpoints
-# We provide both:
-# 1. HTML form pages (GET /login, GET /register) for the web UI
-# 2. API endpoints (POST /api/auth/login, POST /api/auth/register) for
-#    form submissions and potential future mobile/SPA clients
+# DECISION: Pure JSON API (SPA Migration)
+# Previously, these routes returned HTML templates and used Form() parameters.
+# Now they accept JSON request bodies and return JSON responses, designed to
+# be consumed by a React SPA frontend.
 #
-# This hybrid approach lets us serve a working web app while also having
-# a clean API that could be consumed by other clients.
+# KEY CHANGE: Form() → Pydantic Body()
+# FastAPI automatically parses JSON request bodies into Pydantic models.
+# This provides better validation, auto-generated API docs, and consistency
+# with modern API conventions.
 #
-# ROUTE NAMING CONVENTION:
-# - /login, /register → HTML pages (return templates)
-# - /api/auth/* → JSON API endpoints (return JSON)
-# This separation makes it clear which routes return HTML vs JSON.
+# AUTH FLOW (Cookie-based JWT):
+# 1. Client sends JSON {email, password} to POST /api/auth/login
+# 2. Server validates, creates JWT, sets HTTP-only cookie
+# 3. Browser automatically sends cookie on subsequent requests
+# 4. Client calls GET /api/auth/me to check if session is valid
+#
+# ALTERNATIVES CONSIDERED for SPA auth:
+# - localStorage + Authorization header: Common for SPAs but vulnerable to
+#   XSS attacks (JavaScript can read localStorage). We keep HTTP-only cookies
+#   because they're invisible to JavaScript, providing XSS protection.
+# - Refresh tokens: Better security (short-lived access + long-lived refresh).
+#   Adds complexity. Could be added later.
 # =============================================================================
 
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Form, status
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
-from fastapi.templating import Jinja2Templates
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.database import get_db
 from app.models import User
-from app.auth import get_password_hash, verify_password, create_access_token, get_optional_user
+from app.auth import (
+    get_password_hash, verify_password, create_access_token,
+    get_current_user, get_optional_user
+)
 from app.services.audit_service import log_audit
+from app.schemas import UserCreate, UserLogin, UserResponse
 
 router = APIRouter()
-templates = Jinja2Templates(directory="app/templates")
-
-
-# =============================================================================
-# HTML Page Routes
-# =============================================================================
-
-@router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request, user: User | None = Depends(get_optional_user)):
-    """Render the login page. Redirect to dashboard if already logged in."""
-    if user:
-        return RedirectResponse(url="/dashboard", status_code=302)
-    return templates.TemplateResponse("login.html", {
-        "request": request,
-        "error": request.query_params.get("error"),
-    })
-
-
-@router.get("/register", response_class=HTMLResponse)
-async def register_page(request: Request, user: User | None = Depends(get_optional_user)):
-    """Render the registration page. Redirect to dashboard if already logged in."""
-    if user:
-        return RedirectResponse(url="/dashboard", status_code=302)
-    return templates.TemplateResponse("register.html", {
-        "request": request,
-        "error": request.query_params.get("error"),
-    })
 
 
 # =============================================================================
@@ -66,49 +51,39 @@ async def register_page(request: Request, user: User | None = Depends(get_option
 
 @router.post("/api/auth/register")
 async def register(
-    request: Request,
-    email: str = Form(...),
-    password: str = Form(...),
-    full_name: str = Form(...),
-    organization: str = Form(...),
+    data: UserCreate,
     db: AsyncSession = Depends(get_db),
 ):
     """
     Register a new user account.
 
-    DECISION: Form-based registration (not JSON)
-    We accept form data (application/x-www-form-urlencoded) because our
-    frontend uses HTML forms. JSON would be more common for pure APIs.
-    FastAPI supports both via Form() and Body() parameters.
+    DECISION: Return JSON + Set Cookie
+    On successful registration, we return the user profile as JSON AND set
+    the JWT cookie. The SPA receives the user data to update its state, and
+    the cookie is automatically stored by the browser for future requests.
 
-    VALIDATION:
-    - Email must be unique (checked against database)
-    - Password is hashed before storage (never stored in plain text)
-    - All fields are required (enforced by Form(...) — the ... means required)
-
-    SECURITY NOTE: In production, add:
-    - Email verification (send confirmation link)
-    - Password strength requirements (length, complexity)
-    - Rate limiting (prevent automated registration)
-    - CAPTCHA for bot prevention
+    VALIDATION (handled by Pydantic schema):
+    - Email must contain @ and is lowercased/trimmed
+    - Password must be at least 6 characters
+    - full_name and organization are required
     """
     # Check if email already exists
-    result = await db.execute(select(User).where(User.email == email))
+    result = await db.execute(select(User).where(User.email == data.email))
     if result.scalar_one_or_none():
-        return RedirectResponse(
-            url="/register?error=Email already registered",
-            status_code=302,
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email already registered",
         )
 
     # Create the user with a hashed password
     user = User(
-        email=email,
-        full_name=full_name,
-        organization=organization,
-        password_hash=get_password_hash(password),
+        email=data.email,
+        full_name=data.full_name,
+        organization=data.organization,
+        password_hash=get_password_hash(data.password),
     )
     db.add(user)
-    await db.flush()  # Assigns the ID without committing
+    await db.flush()
 
     # Audit the registration
     await log_audit(
@@ -117,18 +92,16 @@ async def register(
         entity_type="user",
         entity_id=user.id,
         action="create",
-        new_value={"email": email, "full_name": full_name, "organization": organization},
+        new_value={"email": data.email, "full_name": data.full_name, "organization": data.organization},
     )
 
-    # Create JWT and set cookie
+    # Create JWT and return JSON response with cookie
     token = create_access_token(data={"sub": str(user.id)})
-    response = RedirectResponse(url="/dashboard", status_code=302)
-    # DECISION: Cookie security settings
-    # httponly=True: JavaScript cannot access this cookie (XSS protection)
-    # samesite="lax": Cookie is sent on same-site requests and top-level
-    #   navigations (link clicks). "strict" would break OAuth redirects.
-    # secure=False: Allow HTTP in development. Set True in production (HTTPS only).
-    # max_age: Cookie expires when the JWT expires
+    user_response = UserResponse.model_validate(user)
+    response = JSONResponse(
+        content=user_response.model_dump(mode="json"),
+        status_code=status.HTTP_201_CREATED,
+    )
     response.set_cookie(
         key="access_token",
         value=f"Bearer {token}",
@@ -142,9 +115,7 @@ async def register(
 
 @router.post("/api/auth/login")
 async def login(
-    request: Request,
-    email: str = Form(...),
-    password: str = Form(...),
+    data: UserLogin,
     db: AsyncSession = Depends(get_db),
 ):
     """
@@ -152,20 +123,15 @@ async def login(
 
     SECURITY DECISION: Generic Error Messages
     We return "Invalid email or password" for BOTH wrong email and wrong
-    password. This prevents attackers from determining which emails are
-    registered (user enumeration).
-
-    ALTERNATIVE: Specific messages ("Email not found" / "Wrong password")
-    are more user-friendly but reveal information to attackers.
+    password. This prevents user enumeration attacks.
     """
-    # Find user by email
-    result = await db.execute(select(User).where(User.email == email))
+    result = await db.execute(select(User).where(User.email == data.email.lower().strip()))
     user = result.scalar_one_or_none()
 
-    if not user or not verify_password(password, user.password_hash):
-        return RedirectResponse(
-            url="/login?error=Invalid email or password",
-            status_code=302,
+    if not user or not verify_password(data.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password",
         )
 
     # Audit the login
@@ -177,9 +143,10 @@ async def login(
         action="login",
     )
 
-    # Create JWT and set cookie
+    # Create JWT and return JSON response with cookie
     token = create_access_token(data={"sub": str(user.id)})
-    response = RedirectResponse(url="/dashboard", status_code=302)
+    user_response = UserResponse.model_validate(user)
+    response = JSONResponse(content=user_response.model_dump(mode="json"))
     response.set_cookie(
         key="access_token",
         value=f"Bearer {token}",
@@ -191,25 +158,35 @@ async def login(
     return response
 
 
-@router.get("/logout")
-async def logout(request: Request):
+@router.get("/api/auth/me")
+async def get_me(user: User = Depends(get_current_user)):
+    """
+    Return the currently authenticated user's profile.
+
+    DECISION: Dedicated /me Endpoint
+    The SPA calls this on page load to check if the user has a valid session.
+    If the cookie is valid, it returns user data. If not, get_current_user
+    raises 401, telling the SPA to show the login page.
+
+    ALTERNATIVES:
+    - Decode JWT on the client: Would require a non-HTTP-only cookie or
+      localStorage. Sacrifices XSS protection.
+    - Store user data in a client-side cookie: Vulnerable to tampering.
+      The server should always be the source of truth.
+    """
+    return UserResponse.model_validate(user)
+
+
+@router.post("/api/auth/logout")
+async def logout():
     """
     Log the user out by deleting the JWT cookie.
 
-    DECISION: Cookie Deletion for Logout
-    Since JWTs are stateless, we can't "invalidate" them on the server.
-    We simply delete the cookie from the browser. The token technically
-    remains valid until it expires, but without the cookie, the browser
-    won't send it.
-
-    ALTERNATIVE: Token Blacklisting
-    Maintain a set of revoked token IDs (jti claim) in Redis or the database.
-    Check every request against the blacklist. This is more secure but adds
-    complexity and defeats the "stateless" benefit of JWTs.
-
-    For this learning app, cookie deletion is sufficient. In production,
-    consider short-lived access tokens + refresh token rotation.
+    DECISION: POST Method for Logout
+    Logout is a state-changing operation (destroys session), so POST is more
+    appropriate than GET. GET requests can be triggered by prefetching,
+    crawlers, or <img> tags, which could accidentally log users out.
     """
-    response = RedirectResponse(url="/login", status_code=302)
+    response = JSONResponse(content={"message": "Logged out successfully"})
     response.delete_cookie("access_token")
     return response
